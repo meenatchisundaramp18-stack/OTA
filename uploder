@@ -1,0 +1,73 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>STM32 Firmware Uploader</title></head>
+<body>
+  <h3>Upload STM32 .bin to Firebase</h3>
+  <input type="file" id="f" accept=".bin" />
+  <button id="send">Send</button>
+  <pre id="log"></pre>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.2/firebase-app.js";
+    import { getStorage, ref, uploadBytesResumable, getDownloadURL } from "https://www.gstatic.com/firebasejs/10.7.2/firebase-storage.js";
+    import { getDatabase, ref as dbRef, set } from "https://www.gstatic.com/firebasejs/10.7.2/firebase-database.js";
+
+    const firebaseConfig = {
+      apiKey: "YOUR_API_KEY",
+      authDomain: "YOUR_PROJECT.firebaseapp.com",
+      databaseURL: "https://YOUR_PROJECT-default-rtdb.asia-southeast1.firebasedatabase.app",
+      projectId: "YOUR_PROJECT",
+      storageBucket: "YOUR_PROJECT.appspot.com",
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const storage = getStorage(app);
+    const db = getDatabase(app);
+
+    const log = (s) => document.getElementById("log").textContent += s + "\n";
+
+    async function sha256Hex(file) {
+      const buf = await file.arrayBuffer();
+      const hash = await crypto.subtle.digest("SHA-256", buf);
+      return [...new Uint8Array(hash)].map(b => b.toString(16).padStart(2,'0')).join('');
+    }
+
+    document.getElementById("send").onclick = async () => {
+      const file = document.getElementById("f").files[0];
+      if (!file) return alert("Select .bin first");
+
+      const version = Date.now();              // simplest unique version (or use +1)
+      const path = `stm32/app_${version}.bin`;
+      const sref = ref(storage, path);
+
+      log("Computing SHA256...");
+      const sha = await sha256Hex(file);
+
+      log("Uploading to Firebase Storage...");
+      await new Promise((resolve, reject) => {
+        const task = uploadBytesResumable(sref, file); // upload from web client [web:332]
+        task.on("state_changed",
+          (snap) => log(`Progress: ${Math.round(100*snap.bytesTransferred/snap.totalBytes)}%`),
+          reject,
+          resolve
+        );
+      });
+
+      const url = await getDownloadURL(sref); // download URL for the uploaded object [web:323]
+      log("URL: " + url);
+
+      const manifest = {
+        version,
+        url,
+        size: file.size,
+        sha256: sha,
+        ts: new Date().toISOString(),
+      };
+
+      log("Writing manifest to RTDB...");
+      await set(dbRef(db, "stm32/latest"), manifest); // RTDB write; ESP32 will read via REST [web:345]
+      log("DONE. ESP32 will pick it on next poll.");
+    };
+  </script>
+</body>
+</html>
